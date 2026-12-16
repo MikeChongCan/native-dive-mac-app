@@ -1,5 +1,9 @@
 # Skydive Mac
 
+> **Status: early, use with care.** Unit tests pass, but real clicks, typing, scrolling, dragging, MCP control and voice have not been tested in the live GUI yet.
+
+A native Swift rewrite of [Open Skydive](https://github.com/Valen-Team/open-skydive) by Valen Team. Not affiliated with Valen Team. Apache-2.0, see `NOTICE`.
+
 Control the frontmost Mac window with text or on-device dictation. Try `scroll down`, `click "Save"` or `圈出 500,500 标题`. Coordinates run from 0 to 1000 from the top left of the main display or selected region. Drag the floating panel away from the target. ⌥⌘S shows the panel and ⌥⌘X stops a task.
 
 Review each input and press **Allow** once. Escape, outside input or a focus change cancels approval. Guide permits annotations only. Pause and resume require a fresh review. Interrupting active input ends the task. Revise replaces the goal and keeps up to six recent actions. Planning stops after 24 steps.
