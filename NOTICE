@@ -1,0 +1,5 @@
+Skydive Mac is a modified native Swift rewrite of Open Skydive by Valen Team.
+https://github.com/Valen-Team/open-skydive
+The local command grammar, action formats and test cases are adapted from
+Open Skydive. The implementation, packaging and approval flow have changed.
+Licensed under the Apache License, Version 2.0. See LICENSE.

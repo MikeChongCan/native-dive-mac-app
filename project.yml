@@ -1,0 +1,52 @@
+name: SkydiveMac
+options:
+  deploymentTarget:
+    macOS: "26.0"
+settings:
+  base:
+    ARCHS: arm64
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    # Neither executable declares App Intents.
+    LM_SKIP_METADATA_EXTRACTION: YES
+    ENABLE_HARDENED_RUNTIME: YES
+    OTHER_CODE_SIGN_FLAGS: "--options runtime"
+    ENABLE_APP_SANDBOX: NO
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    GENERATE_INFOPLIST_FILE: YES
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: 1.0
+targets:
+  SkydiveCore:
+    type: library.static
+    platform: macOS
+    sources: [Sources/SkydiveCore]
+  skydive-mcp:
+    type: tool
+    platform: macOS
+    sources: [Sources/skydive-mcp]
+    dependencies:
+      - target: SkydiveCore
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: local.skydive.mac.mcp
+  SkydiveMac:
+    type: application
+    platform: macOS
+    sources: [App]
+    dependencies:
+      - target: SkydiveCore
+      - target: skydive-mcp
+        link: false
+        embed: true
+        copy:
+          destination: executables
+    settings:
+      PRODUCT_NAME: Skydive Mac
+      CODE_SIGN_ENTITLEMENTS: App/Skydive.entitlements
+      PRODUCT_BUNDLE_IDENTIFIER: local.skydive.mac
+      INFOPLIST_KEY_NSMicrophoneUsageDescription: Dictate a desktop instruction on this Mac.
+      INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: Recognize instructions on device.
+      INFOPLIST_KEY_LSUIElement: YES
+    scheme:
+      gatherCoverageData: false
