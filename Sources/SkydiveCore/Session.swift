@@ -1,14 +1,25 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Synchronization
 
 public struct Target: Sendable, Equatable {
-  public let pid: Int32, window: UInt32, frame: CGRect, focus: String, patch: Data, app: String,
+  public let pid: Int32, window: UInt32, frame: CGRect, focus: String?, patch: Data, app: String,
     label: String, secure: Bool
+  public struct Endpoint: Sendable, Equatable {
+    public let patch: Data, label: String, secure: Bool
+    public init(patch: Data, label: String, secure: Bool) {
+      self.patch = patch
+      self.label = label
+      self.secure = secure
+    }
+  }
+  public let end: Endpoint?
   public init(
-    pid: Int32, window: UInt32, frame: CGRect, focus: String, patch: Data, app: String,
-    label: String, secure: Bool
+    pid: Int32, window: UInt32, frame: CGRect, focus: String?, patch: Data, app: String,
+    label: String, secure: Bool, end: Endpoint? = nil
   ) {
+    self.end = end
     self.pid = pid
     self.window = window
     self.frame = frame
@@ -18,12 +29,73 @@ public struct Target: Sendable, Equatable {
     self.label = label
     self.secure = secure
   }
+  public func matches(_ other: Target) -> Bool {
+    guard pid == other.pid, window == other.window, frame == other.frame, focus == other.focus,
+      secure == other.secure, app == other.app, label == other.label,
+      Self.similar(patch, other.patch)
+    else { return false }
+    switch (end, other.end) {
+    case (nil, nil): return true
+    case (let a?, let b?):
+      return a.label == b.label && a.secure == b.secure && Self.similar(a.patch, b.patch)
+    default: return false
+    }
+  }
+  private static func similar(_ a: Data, _ b: Data) -> Bool {
+    if a == b { return true }
+    func decode(_ data: Data) -> CGImage? {
+      guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+      return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+    guard let lhs = decode(a), let rhs = decode(b), lhs.width == rhs.width, lhs.height == rhs.height
+    else { return false }
+    let width = lhs.width
+    let height = lhs.height
+    func pixels(_ image: CGImage) -> [UInt8]? {
+      guard
+        let ctx = CGContext(
+          data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+          space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      else { return nil }
+      ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+      guard let data = ctx.data else { return nil }
+      return withExtendedLifetime(ctx) {
+        Array(UnsafeRawBufferPointer(start: data, count: width * height * 4))
+      }
+    }
+    guard let x = pixels(lhs), let y = pixels(rhs) else { return false }
+    return similarPixels(x, y, width: width)
+  }
+  // Ignore slight hover tint and narrow caret changes, not displaced glyphs.
+  static func similarPixels(_ a: [UInt8], _ b: [UInt8], width: Int) -> Bool {
+    guard width > 0, a.count == b.count, !a.isEmpty, a.count % 4 == 0 else { return false }
+    var changed = 0
+    var left = width
+    var right = 0
+    for i in stride(from: 0, to: a.count, by: 4) {
+      if (0..<3).contains(where: { abs(Int(a[i + $0]) - Int(b[i + $0])) > 18 }) {
+        changed += 1
+        let column = i / 4 % width
+        left = min(left, column)
+        right = max(right, column)
+      }
+    }
+    return changed <= a.count / 4 / 500 || (right - left <= 1 && changed <= 64)
+  }
+  public static func typingPoint(field: CGRect?, window: CGRect, region: CGRect) throws -> CGPoint {
+    let visible = window.intersection(region)
+    guard !visible.isEmpty else { throw Failure.blocked }
+    let clipped = field?.intersection(visible) ?? .null
+    let area = clipped.isEmpty ? visible : clipped
+    return CGPoint(x: area.midX, y: area.midY)
+  }
 }
 public enum RiskPolicy {
   public static func check(_ a: Action, _ t: Target, secureInput: Bool) throws -> Bool {
-    guard !secureInput, !(a.typing && t.secure) else { throw Failure.blocked }
-    let text = (t.app + " " + t.label + " " + a.summary).lowercased()
-    return t.secure
+    guard !secureInput, !(a.typing && (t.secure || t.focus == nil)) else { throw Failure.blocked }
+    let text = (t.app + " " + t.label + " " + (t.end?.label ?? "") + " " + a.summary).lowercased()
+    return t.secure || t.end?.secure == true
       || [
         "terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "终端", "password", "keychain",
         "bitwarden", "lastpass", "keepass", "dashlane", "system settings", "systempreferences",
@@ -43,10 +115,16 @@ public enum Phase: Sendable, Equatable {
   case performing, paused
   case stopped(String)
   case failed(String)
+  public var canRevise: Bool {
+    switch self {
+    case .planning, .awaitingApproval, .performing, .paused: true
+    default: false
+    }
+  }
 }
 public enum Activity: Sendable { case move, panel, escape, focus, outside }
 public final class CancelToken: Sendable {
-  private enum Stage { case planning, waiting, posting, cancelled }
+  private enum Stage { case planning, waiting, rechecking, posting, cancelled }
   private let stage = Mutex(Stage.planning)
   public init() {}
   public var cancelled: Bool { stage.withLock { $0 == .cancelled } }
@@ -64,9 +142,20 @@ public final class CancelToken: Sendable {
       guard state != .cancelled else { return }
       switch phase {
       case .awaitingApproval: state = .waiting
-      case .performing: state = .posting
+      case .performing: state = .rechecking
       default: state = .planning
       }
+    }
+  }
+  public var watchesFocus: Bool { stage.withLock { $0 == .waiting || $0 == .rechecking } }
+  var rechecking: Bool { stage.withLock { $0 == .rechecking } }
+  public func cancelIfPerforming() {
+    stage.withLock { if $0 == .rechecking || $0 == .posting { $0 = .cancelled } }
+  }
+  func beginPosting() throws {
+    try stage.withLock { state in
+      guard state != .cancelled else { throw CancellationError() }
+      state = .posting
     }
   }
   public func check() throws { if cancelled || Task.isCancelled { throw CancellationError() } }
@@ -112,28 +201,25 @@ public actor Session {
   private var token = CancelToken()
   private var job: Job?
   private var worker: Task<Void, Never>?
-  private var memory = [String]()
+  private(set) var memory = [String]()
   private var index = 0, steps = 0
   private var scroll: LocalCommands.Scroll?
   private let now: @Sendable () -> Double
-  private let publish: @Sendable (Phase) -> Void
-  public init(
-    now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
-    publish: @escaping @Sendable (Phase) -> Void = { _ in }
-  ) {
+  private let updates = AsyncStream.makeStream(of: Phase.self)
+  public nonisolated var phases: AsyncStream<Phase> { updates.stream }
+  public init(now: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime }) {
     self.now = now
-    self.publish = publish
   }
   private func reduce(_ next: Phase) {
     token.transition(to: next)
     phase = next
-    publish(next)
+    updates.continuation.yield(next)
   }
   private func interrupt(_ next: Phase) {
     token.cancel()
     worker?.cancel()
     worker = nil
-    scroll = nil
+    if next != .listening { scroll = nil }
     if next != .paused {
       job = nil
       memory = []
@@ -159,6 +245,7 @@ public actor Session {
   public func start(
     _ request: Job, token fresh: CancelToken = CancelToken(), revision: Bool = false
   ) {
+    guard !revision || phase.canRevise else { return }
     let history = revision ? memory : []
     token.cancel()
     worker?.cancel()
@@ -230,6 +317,7 @@ public actor Session {
   }
   private func finish(_ message: String? = nil) {
     job = nil
+    memory = []
     token.cancel()
     reduce(message.map { .stopped($0) } ?? .idle)
   }
@@ -266,7 +354,7 @@ public actor Session {
         try token.check()
         _ = try RiskPolicy.check(p.action, live, secureInput: await job.surface.secureInput())
         try token.check()
-        guard live == p.target else { throw Failure.changed }
+        guard live.matches(p.target) else { throw Failure.changed }
         try await job.surface.perform(p, token: token)
         try token.check()
         record(p.action)

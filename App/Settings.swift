@@ -1,4 +1,5 @@
 import AVFoundation
+@preconcurrency import ApplicationServices
 import CryptoKit
 import Security
 import SkydiveCore
@@ -76,15 +77,18 @@ enum Keys {
     guard status == errSecSuccess, let data = result as? Data else { throw Failure.unavailable }
     return try JSONDecoder().decode(Sealed.self, from: data).open(c)
   }
+  static func forgetAll() throws {
+    let query =
+      [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "local.skydive.mac",
+        kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+      ] as [String: Any]
+    let status = SecItemDelete(query as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.unavailable }
+  }
   static func save(_ key: String, _ c: Connection) throws {
     var q = query(c)
-    if key.isEmpty {
-      let status = SecItemDelete(q as CFDictionary)
-      guard status == errSecSuccess || status == errSecItemNotFound else {
-        throw Failure.unavailable
-      }
-      return
-    }
     let attributes = [kSecValueData as String: try JSONEncoder().encode(Sealed(key, c))]
     let status = SecItemUpdate(q as CFDictionary, attributes as CFDictionary)
     if status == errSecItemNotFound {
@@ -130,7 +134,7 @@ struct SettingsView: View {
   @State var decisionKey = ""
   @State var status = ""
   var body: some View {
-    TabView {
+    TabView(selection: $ui.settingsTab) {
       Form {
         Toggle("Model planning", isOn: $draft.online)
         EndpointForm(endpoint: $draft.model, key: $modelKey)
@@ -165,8 +169,7 @@ struct SettingsView: View {
           }
           Button("Forget keys") {
             do {
-              if let c = try? draft.model.connection(decision: false) { try Keys.save("", c) }
-              if let c = try? draft.decision.connection(decision: true) { try Keys.save("", c) }
+              try Keys.forgetAll()
               modelKey = ""
               decisionKey = ""
               status = String(localized: "Removed")
@@ -174,24 +177,32 @@ struct SettingsView: View {
           }
         }
         Text(status)
-      }.formStyle(.grouped).tabItem { Text("Connections") }
+      }.formStyle(.grouped).tabItem { Text("Connections") }.tag(Controller.SettingsTab.connections)
       VStack(alignment: .leading, spacing: 16) {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
           VStack(spacing: 14) {
             permission("Screen Recording", CGPreflightScreenCaptureAccess(), "ScreenCapture") {
               CGRequestScreenCaptureAccess()
             }
-            permission("Accessibility", AXIsProcessTrusted(), "Accessibility") {}
+            permission("Accessibility", AXIsProcessTrusted(), "Accessibility") {
+              _ = AXIsProcessTrustedWithOptions(
+                [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+            }
             permission("Input Monitoring", CGPreflightListenEventAccess(), "ListenEvent") {
               CGRequestListenEventAccess()
             }
-            permission(
-              "Microphone", AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-              "Microphone"
-            ) { AVCaptureDevice.requestAccess(for: .audio) { _ in } }
-            permission(
-              "Speech", SFSpeechRecognizer.authorizationStatus() == .authorized, "SpeechRecognition"
-            ) { SFSpeechRecognizer.requestAuthorization { _ in } }
+            GroupBox("Voice (optional)") {
+              VStack(spacing: 14) {
+                permission(
+                  "Microphone", AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+                  "Microphone"
+                ) { AVCaptureDevice.requestAccess(for: .audio) { _ in } }
+                permission(
+                  "Speech", SFSpeechRecognizer.authorizationStatus() == .authorized,
+                  "SpeechRecognition"
+                ) { SFSpeechRecognizer.requestAuthorization { _ in } }
+              }.padding(8)
+            }
           }
         }
         Button("Retry input monitor") { ui.monitor.start() }
@@ -211,10 +222,10 @@ struct SettingsView: View {
           }
         }
         Text(status)
-      }.padding().tabItem { Text("Permissions") }
+      }.padding().tabItem { Text("Permissions") }.tag(Controller.SettingsTab.permissions)
       List(Array(ui.log.enumerated()), id: \.offset) { Text($0.element) }.tabItem {
         Text("Activity")
-      }
+      }.tag(Controller.SettingsTab.activity)
     }.padding().frame(width: 530, height: 650)
   }
   func permission(

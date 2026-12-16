@@ -202,3 +202,108 @@ private let screen = Observation(labels: [LabelBox("Save", Point(1, 1))], image:
     upToCount: request.count)
   #expect(received == request)
 }
+
+private func pair() throws -> (Int32, Int32) {
+  var fds = [Int32](repeating: -1, count: 2)
+  guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw Failure.unavailable }
+  try Socket.verify(fds[0])
+  return (fds[0], fds[1])
+}
+
+@Test func independentReaders() async throws {
+  let (first, idle) = try pair()
+  let (second, active) = try pair()
+  defer { for fd in [first, idle, second, active] { close(fd) } }
+  let a = Task { try await Socket.serve(first) { $0 } }
+  let b = Task { try await Socket.serve(second) { $0 } }
+  defer {
+    a.cancel()
+    b.cancel()
+  }
+  try await Task.sleep(for: .milliseconds(40))
+  #expect(send(active, "ping\n", 5, 0) == 5)
+  var bytes = [UInt8](repeating: 0, count: 5)
+  var n = 0
+  for _ in 0..<100 {
+    let count = recv(active, &bytes, 5, MSG_DONTWAIT | MSG_PEEK)
+    if count == 5 {
+      n = count
+      break
+    }
+    try await Task.sleep(for: .milliseconds(5))
+  }
+  #expect(n == 5)
+  #expect(String(decoding: bytes, as: UTF8.self) == "ping\n")
+  shutdown(active, SHUT_RDWR)
+  shutdown(idle, SHUT_RDWR)
+  try await a.value
+  try await b.value
+}
+
+@Test func stalledWriter() async throws {
+  let (server, client) = try pair()
+  defer {
+    close(server)
+    close(client)
+  }
+  var size: Int32 = 4096
+  #expect(setsockopt(server, SOL_SOCKET, SO_SNDBUF, &size, 4) == 0)
+  #expect(send(client, "x\n", 2, 0) == 2)
+  let started = ContinuousClock.now
+  do {
+    try await Socket.serve(server, timeout: .milliseconds(80)) { _ in
+      Data(repeating: 65, count: 1024 * 1024)
+    }
+    Issue.record("Write should time out")
+  } catch Failure.limit {}
+  let elapsed = started.duration(to: .now)
+  #expect(elapsed >= .milliseconds(80))
+  #expect(elapsed < .seconds(2))
+  var bytes = [UInt8](repeating: 0, count: 8192)
+  var n = 1
+  while n > 0 { n = recv(client, &bytes, 8192, MSG_DONTWAIT) }
+  #expect(n == 0)
+}
+
+@Test @MainActor func toolFailure() async throws {
+  func call(_ arguments: String) async throws -> [String: Any] {
+    let line =
+      #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"locate","arguments":\#(arguments)}}"#
+    let data = await MCP.respond(Data(line.utf8)) { _, _ in throw Failure.ambiguous }
+    return try JSONSerialization.jsonObject(with: data ?? Data()) as? [String: Any] ?? [:]
+  }
+  let failure = try await call(#"{"target":"Missing"}"#)
+  #expect(failure["error"] == nil)
+  let result = try #require(failure["result"] as? [String: Any])
+  #expect(result["isError"] as? Bool == true)
+  let malformed = try await call("{}")
+  #expect(malformed["error"] != nil)
+  #expect(malformed["result"] == nil)
+}
+@Test func locateJSON() throws {
+  let value = try ToolResult.locate("save", in: [LabelBox("Save", Point(123, 456))])
+  let json = try JSONSerialization.jsonObject(with: Data(value.text.utf8)) as? [String: Any]
+  #expect(json?["text"] as? String == "Save")
+  #expect(json?["x"] as? Int == 123)
+  #expect(json?["y"] as? Int == 456)
+}
+@Test @MainActor func supportedVersion() async throws {
+  let line =
+    #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"made-up"}}"#
+  let data = await MCP.respond(Data(line.utf8)) { _, _ in throw Failure.invalid }
+  let json = try JSONSerialization.jsonObject(with: data ?? Data()) as? [String: Any]
+  let result = try #require(json?["result"] as? [String: Any])
+  #expect(result["protocolVersion"] as? String == "2025-06-18")
+}
+@Test func endpointSlash() throws {
+  for (kind, path) in [
+    (Kind.responses, "responses"), (.messages, "messages"), (.chat, "chat/completions"),
+    (.decisions, "decisions"),
+  ] {
+    let url = "https://example.invalid/v1/" + path
+    for suffix in ["/", "//"] {
+      let c = try Connection(kind, url + suffix, "test")
+      #expect(c.endpoint.absoluteString == url)
+    }
+  }
+}

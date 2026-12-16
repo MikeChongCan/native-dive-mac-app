@@ -29,6 +29,11 @@ public struct Point: Codable, Sendable, Equatable {
   }
 }
 public struct LabelBox: Codable, Sendable, Equatable {
+  static func locate(_ name: String, in labels: [LabelBox]) throws -> LabelBox {
+    let matches = labels.filter { $0.text.trim.lowercased() == name.trim.lowercased() }
+    guard matches.count == 1, let box = matches.first else { throw Failure.ambiguous }
+    return box
+  }
   public let text: String
   public let center: Point
   public init(_ text: String, _ center: Point) {
@@ -86,8 +91,7 @@ public enum Action: Sendable, Equatable, Decodable {
   }
   public func resolved(_ labels: [LabelBox]) throws -> Action {
     guard case .locate(let g, let s) = self else { return self }
-    let matches = labels.filter { $0.text.trim.lowercased() == s.trim.lowercased() }
-    guard matches.count == 1, let box = matches.first else { throw Failure.ambiguous }
+    let box = try LabelBox.locate(s, in: labels)
     return g == .mark ? .mark(box.center, 110, 100, "circle", "blue", s) : .pointer(g, box.center)
   }
   enum Field: String, CodingKey, CaseIterable {

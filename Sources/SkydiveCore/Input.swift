@@ -6,7 +6,16 @@ public enum Stroke: Sendable, Equatable {
   case button(Point, right: Bool, count: Int, down: Bool)
   case key(String, down: Bool)
   case unicode([UInt16], down: Bool)
+  case moveToScrollTarget
   case scroll(Int, Point?)
+  public enum Check { case window, focus, safetyOnly }
+  var requirement: Check {
+    switch self {
+    case .key(_, false), .unicode(_, false), .key("primary", true), .key("shift", true): .safetyOnly
+    case .unicode, .key: .focus
+    default: .window
+    }
+  }
   var release: Stroke? {
     switch self {
     case .button(let p, let r, let c, true): .button(p, right: r, count: c, down: false)
@@ -39,18 +48,20 @@ public enum Input {
       events = down + down.reversed().compactMap(\.release)
     case .type(let s):
       for scalar in s.unicodeScalars { tap(.unicode(Array(scalar.utf16), down: true)) }
-    case .scroll(let d, let p): events = [.scroll(d, p)]
+    case .scroll(let d, let p): events = [.moveToScrollTarget, .scroll(d, p)]
     default: throw Failure.invalid
     }
     return events
   }
   @MainActor public static func perform(
-    _ action: Action, token: CancelToken, check: () -> Bool, post: (Stroke) throws -> Void
+    _ action: Action, token: CancelToken, check: (Stroke.Check) -> Bool,
+    post: (Stroke) throws -> Void
   ) async throws {
     var held = [Stroke]()
     defer { for up in held.reversed() { try? post(up) } }
-    for event in try events(action) {
-      guard check() else { throw Failure.blocked }
+    for (index, event) in try events(action).enumerated() {
+      guard check(event.requirement) else { throw Failure.blocked }
+      if index == 0 { try token.beginPosting() }
       try token.check()
       try post(event)
       if let release = event.release {

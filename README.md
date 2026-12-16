@@ -6,8 +6,8 @@ Review each input and press **Allow** once. Escape, outside input or a focus cha
 
 ## Privacy and permissions
 
-- Practice and local commands need no model. Desktop review needs Screen Recording, Accessibility and Input Monitoring. Use Settings → Permissions, then retry the monitor. Ambiguous windows, inaccessible controls and secure input can prevent control.
-- For voice, grant Microphone and Speech, select English or Chinese and press Install to let macOS download speech assets. Press the mic to start and again to submit. Audio stays on device.
+- Practice and local commands need no model. Desktop onboarding needs only Screen Recording, Accessibility and Input Monitoring. The panel lists missing permissions and opens Settings → Permissions. The input monitor retries when permission is granted. Ambiguous windows, inaccessible controls and secure input can prevent control.
+- Microphone and Speech are optional for text and MCP. The first mic press requests them. In Voice (optional), select English or Chinese and press Install to let macOS download speech assets. Press the mic to start and again to submit. Audio stays on device.
 - Model planning sends the goal, preferences, recent actions, OCR and accessibility labels and a JPEG to your saved endpoint. Text only omits images. Dual check also sends the goal, proposed input and observation to your decision endpoint, including for local inputs. Its target and goal probabilities must exceed 0.5 and risk must be below 0.5. It cannot grant Allow.
 - Use an HTTPS base URL, or HTTP on loopback. Presets are editable. Settings persist in app defaults. Each connection has one non-syncing Keychain item sealed to this Mac using the Secure Enclave. Images and activity stay in memory. No telemetry, updater or built-in service.
 

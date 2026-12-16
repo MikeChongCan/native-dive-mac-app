@@ -23,7 +23,7 @@ private struct Instruction: NSViewRepresentable {
     return field
   }
   func updateNSView(_ field: NSTextField, context: Context) {
-    field.isEnabled = !ui.recording
+    field.isEnabled = !ui.voiceBusy
     if field.stringValue != ui.draft { field.stringValue = ui.draft }
   }
   @MainActor final class Delegate: NSObject, NSTextFieldDelegate {
@@ -58,7 +58,7 @@ struct PanelView: View {
         Text("Skydive Mac").font(.headline)
         Spacer()
         Text(status).foregroundStyle(.secondary)
-        Button(action: ui.openSettings) { Image(systemName: "gearshape") }
+        Button(action: { ui.openSettings() }) { Image(systemName: "gearshape") }
         Menu {
           Button("Quit") {
             ui.stop()
@@ -71,19 +71,20 @@ struct PanelView: View {
       Text(verbatim: ui.destination).font(.caption.monospaced()).foregroundStyle(
         ui.clients > 0 ? Color.orange : Color.secondary
       ).fixedSize(horizontal: false, vertical: true)
-      if !ui.control && !ui.practice {
-        Button(
-          ui.tapFailed
-            ? "Control off · event tap disabled"
-            : "Control off · check Accessibility and input monitor"
-        ) { ui.openSettings() }.foregroundStyle(.orange)
+      if !ui.monitor.ready && !ui.practice {
+        if ui.monitor.missing.isEmpty {
+          Text("Control off · event tap disabled").foregroundStyle(.orange)
+        } else {
+          Text(verbatim: ui.monitor.missing.joined(separator: " · ")).foregroundStyle(.orange)
+        }
+        Button("Settings → Permissions") { ui.openSettings(.permissions) }
       }
       HStack {
         Instruction(ui: ui).frame(height: 26)
         Button(action: ui.dictate) {
-          Image(systemName: ui.recording ? "stop.circle.fill" : "mic.fill")
-        }.tint(ui.recording ? .red : .accentColor)
-        Button("Run") { ui.run() }.disabled(ui.recording)
+          Image(systemName: ui.voiceBusy ? "stop.circle.fill" : "mic.fill")
+        }.tint(ui.voiceBusy ? .red : .accentColor)
+        Button("Run") { ui.run() }.disabled(ui.voiceBusy)
       }
       HStack {
         Toggle("Guide", isOn: $ui.guide).toggleStyle(.checkbox).onChange(of: ui.guide) { ui.stop() }
@@ -102,7 +103,14 @@ struct PanelView: View {
             if let patch = NSImage(data: p.target.patch) {
               Image(nsImage: patch).clipShape(RoundedRectangle(cornerRadius: 5))
             }
-            Text(verbatim: p.target.app + "\n" + p.target.label).lineLimit(3)
+            if let end = p.target.end, let image = NSImage(data: end.patch) {
+              Image(systemName: "arrow.right")
+              Image(nsImage: image).clipShape(RoundedRectangle(cornerRadius: 5))
+            }
+            Text(
+              verbatim: p.target.app + "\n" + p.target.label
+                + (p.target.end.map { " → " + $0.label } ?? "")
+            ).lineLimit(4)
           }
           ScrollView {
             Text(verbatim: p.action.summary).font(.body.monospaced()).frame(
@@ -125,7 +133,7 @@ struct PanelView: View {
         Text(verbatim: ui.message).font(.callout).lineLimit(3)
       }
       HStack {
-        Button("Revise") { ui.run(revision: true) }.disabled(ui.recording)
+        Button("Revise") { ui.run(revision: true) }.disabled(ui.voiceBusy || !ui.phase.canRevise)
         Button(ui.phase == .paused ? "Resume" : "Pause", action: ui.pause)
         Spacer()
         Button("Stop", action: ui.stop).foregroundStyle(.red)

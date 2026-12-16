@@ -68,7 +68,18 @@ public enum LocalCommands {
   }
   public static func quick(
     _ text: String, vision: Bool = true, ocr: Bool = false, previous: Scroll? = nil,
-    now: Double = ProcessInfo.processInfo.systemUptime, enabled: Bool = true, desktop: Bool = true
+    now: Double = ProcessInfo.processInfo.systemUptime, enabled: Bool = true, desktop: Bool = true,
+    guide: Bool = false
+  ) throws -> [Action]? {
+    let actions = try shortcutPlan(
+      text, vision: vision, ocr: ocr, previous: previous, now: now, enabled: enabled,
+      desktop: desktop)
+    if guide && vision && actions?.contains(where: \.input) == true { return nil }
+    return actions
+  }
+  private static func shortcutPlan(
+    _ text: String, vision: Bool, ocr: Bool, previous: Scroll?, now: Double, enabled: Bool,
+    desktop: Bool
   ) throws -> [Action]? {
     guard desktop else { return nil }
     let s = text.trim.sub("[。.!！]$", "")

@@ -7,6 +7,19 @@ public struct Arguments: Decodable, Sendable {
   public let command, target, goal: String?
   public let action: Action?
   public let live: Bool?
+  func validate(_ tool: Tool) throws {
+    switch tool {
+    case .observe, .stop: break
+    case .locate: guard let target, !target.trim.isEmpty else { throw Failure.invalid }
+    case .decide: guard let goal, !goal.trim.isEmpty, action != nil else { throw Failure.invalid }
+    case .act: _ = try actions()
+    case .annotate:
+      switch action {
+      case .mark, .arrow, .draw, .clear: break
+      default: throw Failure.invalid
+      }
+    }
+  }
   public func actions() throws -> [Action] {
     if let command, action == nil { return try LocalCommands.plan(command) }
     if let action, command == nil { return [action] }
@@ -15,6 +28,13 @@ public struct Arguments: Decodable, Sendable {
 }
 public struct ToolResult: Sendable {
   public let text: String, image: Data?
+  public static func locate(_ text: String, in labels: [LabelBox]) throws -> Self {
+    let box = try LabelBox.locate(text, in: labels)
+    let data = try JSONSerialization.data(withJSONObject: [
+      "text": box.text, "x": box.center.x, "y": box.center.y,
+    ])
+    return Self(String(decoding: data, as: UTF8.self))
+  }
   public init(_ text: String, image: Data? = nil) {
     self.text = text
     self.image = image
@@ -55,11 +75,11 @@ public enum MCP {
       else { throw Failure.invalid }
       guard let id = obj["id"] else { return nil }
       reply["id"] = id
-      let params = obj["params"] as? Row ?? [:]
+      guard let params = (obj["params"] ?? Row()) as? Row else { throw Failure.invalid }
       switch method {
       case "initialize":
         reply["result"] = [
-          "protocolVersion": params["protocolVersion"] as? String ?? "2025-06-18",
+          "protocolVersion": "2025-06-18",
           "capabilities": ["tools": Row()],
           "serverInfo": ["name": "skydive-mcp", "version": "1.0"],
         ]
@@ -69,14 +89,24 @@ public enum MCP {
         guard let name = params["name"] as? String, let tool = Tool(rawValue: name) else {
           throw Failure.invalid
         }
-        let data = try JSONSerialization.data(withJSONObject: params["arguments"] as? Row ?? [:])
-        let result = try await run(tool, JSONDecoder().decode(Arguments.self, from: data))
-        var content = [["type": "text", "text": result.text]]
-        if let image = result.image {
-          content.insert(
-            ["type": "image", "mimeType": "image/jpeg", "data": image.base64EncodedString()], at: 0)
+        guard let fields = (params["arguments"] ?? Row()) as? Row else { throw Failure.invalid }
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        let args = try JSONDecoder().decode(Arguments.self, from: data)
+        try args.validate(tool)
+        do {
+          let result = try await run(tool, args)
+          var content = [["type": "text", "text": result.text]]
+          if let image = result.image {
+            content.insert(
+              ["type": "image", "mimeType": "image/jpeg", "data": image.base64EncodedString()],
+              at: 0)
+          }
+          reply["result"] = ["content": content]
+        } catch {
+          reply["result"] = [
+            "isError": true, "content": [["type": "text", "text": error.localizedDescription]],
+          ]
         }
-        reply["result"] = ["content": content]
       default: reply["error"] = ["code": -32601, "message": "Unknown method"]
       }
     } catch { reply["error"] = ["code": -32602, "message": error.localizedDescription] }
@@ -85,6 +115,56 @@ public enum MCP {
 }
 
 public enum Socket {
+  // Each peer owns its read buffer. Never park a cooperative thread on socket I/O.
+  @concurrent public static func serve(
+    _ fd: Int32, timeout: Duration = .seconds(5),
+    respond: @Sendable (Data) async -> Data?
+  ) async throws {
+    defer { shutdown(fd, SHUT_RDWR) }
+    guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw Failure.unavailable }
+    var buffer = [UInt8](repeating: 0, count: 8192)
+    var line = Data()
+    while true {
+      try Task.checkCancellation()
+      let n = recv(fd, &buffer, buffer.count, 0)
+      if n == 0 { return }
+      if n < 0 {
+        if errno == EINTR { continue }
+        guard errno == EAGAIN else { throw Failure.unavailable }
+        try await Task.sleep(for: .milliseconds(25))
+        continue
+      }
+      for byte in buffer.prefix(n) {
+        guard line.count < 65536 else { throw Failure.invalid }
+        if byte != 10 {
+          line.append(byte)
+          continue
+        }
+        try Task.checkCancellation()
+        if var reply = await respond(line) {
+          guard reply.count < 32 * 1024 * 1024 else { throw Failure.limit }
+          reply.append(10)
+          let deadline = ContinuousClock.now.advanced(by: timeout)
+          var sent = 0
+          while sent < reply.count {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw Failure.limit }
+            let count = reply.withUnsafeBytes {
+              send(fd, $0.baseAddress!.advanced(by: sent), min(65536, $0.count - sent), 0)
+            }
+            if count > 0 {
+              sent += count
+              continue
+            }
+            if count < 0 && errno == EINTR { continue }
+            guard count < 0 && errno == EAGAIN else { throw Failure.unavailable }
+            try await Task.sleep(for: .milliseconds(5))
+          }
+        }
+        line.removeAll(keepingCapacity: true)
+      }
+    }
+  }
   public static var path: String {
     URL.applicationSupportDirectory.appending(path: "SkydiveMac/mcp.sock").path
   }

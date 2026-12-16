@@ -4,12 +4,15 @@ import SkydiveCore
 @MainActor final class Bridge {
   unowned let ui: Controller
   private var listener: DispatchSourceRead?
-  private var clients = [Int32: FileHandle]()
+  private var clients = [Int32: Task<Void, Never>]()
   init(_ ui: Controller) { self.ui = ui }
   func set(_ enabled: Bool) throws {
     listener?.cancel()
     listener = nil
-    for file in clients.values { shutdown(file.fileDescriptor, SHUT_RDWR) }
+    for (fd, task) in clients {
+      task.cancel()
+      shutdown(fd, SHUT_RDWR)
+    }
     clients.removeAll()
     ui.clients = 0
     guard enabled else {
@@ -30,34 +33,22 @@ import SkydiveCore
       close(peer)
       return
     }
-    _ = fcntl(peer, F_SETFL, 0)
-    let file = FileHandle(fileDescriptor: peer, closeOnDealloc: true)
-    clients[peer] = file
-    ui.clients = clients.count
-    ui.show()
-    Task {
+    clients[peer] = Task {
       defer {
         clients[peer] = nil
         ui.clients = clients.count
-        try? file.close()
+        close(peer)
       }
       do {
-        var data = Data()
-        for try await byte in file.bytes {
-          guard clients[peer] === file, data.count < 65536 else { return }
-          if byte != 10 {
-            data.append(byte)
-            continue
-          }
-          if var response = await MCP.respond(data, run: self.call), clients[peer] === file {
-            response.append(10)
-            let output = response
-            try await Task.detached { try file.write(contentsOf: output) }.value
-          }
-          data.removeAll(keepingCapacity: true)
-        }
-      } catch { ui.note(error.localizedDescription) }
+        try await Socket.serve(peer) { line in await self.respond(line) }
+      } catch { if !Task.isCancelled { ui.note(error.localizedDescription) } }
     }
+    ui.clients = clients.count
+    ui.show()
+  }
+  private func respond(_ line: Data) async -> Data? {
+    guard !Task.isCancelled else { return nil }
+    return await MCP.respond(line, run: call)
   }
   private func call(_ tool: Tool, _ args: Arguments) async throws -> ToolResult {
     switch tool {
@@ -82,14 +73,14 @@ import SkydiveCore
     default:
       ui.observed()
       let shot = try await Capture.read(ui.region, ocr: true)
-      guard listener != nil else { throw Failure.blocked }
+      guard !Task.isCancelled, listener != nil else { throw Failure.blocked }
       switch tool {
       case .observe:
         return .init(
           String(decoding: try JSONEncoder().encode(shot.labels), as: UTF8.self), image: shot.jpeg)
       case .locate:
         guard let target = args.target else { throw Failure.invalid }
-        return .init(try Action.locate(.mark, target).resolved(shot.labels).summary)
+        return try .locate(target, in: shot.labels)
       case .decide:
         guard let goal = args.goal, let a = args.action, let d = try ui.decision() else {
           throw Failure.invalid

@@ -1,17 +1,42 @@
 import AppKit
 import Carbon
-import SkydiveCore
+import Observation
 
-@MainActor final class Monitor {
+@Observable @MainActor final class Monitor {
   nonisolated static let tag = Int64.random(in: 1...Int64.max)
   unowned let ui: Controller
   private var port: CFMachPort?
   private var panelKeys = Set<Int64>()
   private var hotkeys = [EventHotKeyRef]()
   init(_ ui: Controller) { self.ui = ui }
-  var ready: Bool {
-    port.map { CGEvent.tapIsEnabled(tap: $0) } == true && CGPreflightListenEventAccess()
-      && AXIsProcessTrusted()
+  private var panelButtons = Set<Int64>()
+  private var showRegistered = false
+  private(set) var missing = [String]()
+  var ready: Bool { missing.isEmpty && port.map { CGEvent.tapIsEnabled(tap: $0) } == true }
+  private func invalidate() {
+    if let port {
+      CFMachPortInvalidate(port)
+      self.port = nil
+    }
+    panelButtons.removeAll()
+    panelKeys.removeAll()
+  }
+  func refresh(retry: Bool = false) {
+    let listen = CGPreflightListenEventAccess()
+    var required = [String]()
+    if !CGPreflightScreenCaptureAccess() { required.append(String(localized: "Screen Recording")) }
+    if !AXIsProcessTrusted() { required.append(String(localized: "Accessibility")) }
+    if !listen { required.append(String(localized: "Input Monitoring")) }
+    let changed = required != missing
+    if changed {
+      if missing.isEmpty && port != nil { ui.takeover(.outside) }
+      missing = required
+    }
+    if let port, !listen || !CGEvent.tapIsEnabled(tap: port) {
+      invalidate()
+      ui.takeover(.outside)
+    }
+    if listen && port == nil && (retry || changed) { install() }
   }
   private var focusObserver: AXObserver?
   func watchFocus(_ pid: pid_t?) {
@@ -28,7 +53,7 @@ import SkydiveCore
         guard let context else { return }
         let monitor = Unmanaged<Monitor>.fromOpaque(context).takeUnretainedValue()
         MainActor.assumeIsolated {
-          if case .awaitingApproval = monitor.ui.phase { monitor.ui.takeover(.focus) }
+          monitor.ui.focusChanged()
         }
       }, &observer)
     guard result == .success, let observer else { return }
@@ -44,16 +69,8 @@ import SkydiveCore
     focusObserver = observer
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
   }
-  func start() {
-    ui.tapFailed = false
-    if let port {
-      CFMachPortInvalidate(port)
-      self.port = nil
-    }
-    guard CGPreflightListenEventAccess() else {
-      ui.control = false
-      return
-    }
+  func start() { refresh(retry: true) }
+  private func install() {
     let types: [CGEventType] = [
       .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .leftMouseDown,
       .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp, .scrollWheel,
@@ -74,13 +91,11 @@ import SkydiveCore
         CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
       CGEvent.tapEnable(tap: tap, enable: true)
     }
-    ui.tapFailed = tap == nil
-    ui.control = ready
+    if let tap, !CGEvent.tapIsEnabled(tap: tap) { invalidate() }
   }
   func handle(_ type: CGEventType, _ e: CGEvent) {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-      ui.tapFailed = true
-      ui.control = false
+      invalidate()
       ui.takeover(.outside)
       return
     }
@@ -95,13 +110,39 @@ import SkydiveCore
       return
     }
     let code = e.getIntegerValueField(.keyboardEventKeycode)
-    if type == .keyDown && ui.panel.isKeyWindow { panelKeys.insert(code) }
-    let released = type == .keyUp && panelKeys.remove(code) != nil
-    let inside =
-      keyboard
-      ? (ui.panel.isKeyWindow || released)
-      : ui.panel.frame.contains(
+    let inside: Bool
+    if keyboard {
+      let show =
+        showRegistered && code == kVK_ANSI_S
+        && e.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]) == [
+          .maskCommand, .maskAlternate,
+        ]
+      if type == .flagsChanged {
+        // Command and Option may be the prefix of the panel hotkey.
+        let hotkeyModifier = showRegistered && [54, 55, 58, 61].contains(code)
+        let released = panelKeys.remove(code) != nil
+        if !released && ui.panel.isKeyWindow { panelKeys.insert(code) }
+        inside = released || hotkeyModifier || ui.panel.isKeyWindow
+      } else {
+        if type == .keyDown && (ui.panel.isKeyWindow || show) { panelKeys.insert(code) }
+        let released = type == .keyUp && panelKeys.remove(code) != nil
+        inside = ui.panel.isKeyWindow || show || released
+      }
+    } else {
+      let hit = ui.panel.frame.contains(
         CGPoint(x: e.location.x, y: CGDisplayBounds(CGMainDisplayID()).height - e.location.y))
+      let button = e.getIntegerValueField(.mouseEventButtonNumber)
+      switch type {
+      case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+        if hit { panelButtons.insert(button) } else { panelButtons.remove(button) }
+        inside = hit
+      case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+        inside = panelButtons.contains(button)
+      case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+        inside = panelButtons.remove(button) != nil || hit
+      default: inside = hit
+      }
+    }
     ui.takeover(inside ? .panel : .outside)
   }
   func register() {
@@ -133,6 +174,7 @@ import SkydiveCore
         EventHotKeyID(signature: 0x534B_5944, id: UInt32(i + 1)), GetApplicationEventTarget(), 0,
         &ref) == noErr, let ref
       {
+        if i == 0 { showRegistered = true }
         hotkeys.append(ref)
       } else {
         ui.note(String(localized: "Hotkey unavailable"))

@@ -42,7 +42,9 @@ App:
   patch around the target. Check all again just before the event is posted; a mismatch cancels and plans again.
 - Takeover: listen-only CGEventTap for Escape, key and mouse activity (own events are tagged with eventSourceUserData and ignored).
   If the tap cannot start or is disabled, desktop control is off and the UI says why. Never silent.
-- Permissions page: Screen Recording, Accessibility, Input Monitoring, Microphone, Speech. Live state and deep links.
+- Desktop onboarding requires only Screen Recording, Accessibility and Input Monitoring. The panel lists missing
+  permissions and opens Settings → Permissions. Show live status and deep links. Group Microphone and Speech under
+  “Voice (optional)”. Request them on first mic press, never at launch. Text and MCP work without either grant.
 - UI: compact floating panel (input, mic, status, approval card, stop), overlay window for annotations, region picker,
   practice canvas (poster: palette, title, favorite, marks) that needs no permission, activity list in memory, Settings.
   Chinese and English string catalog. The place that data goes to is shown at all times in the panel.

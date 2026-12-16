@@ -1088,6 +1088,38 @@
           }
         }
       }
+    },
+    "Settings → Permissions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Settings → Permissions"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设置 → 权限"
+          }
+        }
+      }
+    },
+    "Voice (optional)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voice (optional)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音（可选）"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

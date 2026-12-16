@@ -37,7 +37,9 @@ public struct Connection: Sendable {
       case .chat: "chat/completions"
       case .decisions: "decisions"
       }
-    if base.path.hasSuffix("/" + suffix) { return base }
+    var normalized = base.absoluteString
+    while normalized.hasSuffix("/") { normalized.removeLast() }
+    if let full = URL(string: normalized), full.path.hasSuffix("/" + suffix) { return full }
     let root =
       base.path.isEmpty || base.path == "/"
         || (kind == .decisions && base.lastPathComponent != "v1")

@@ -170,7 +170,7 @@ private func proposal(_ s: Session, excluding: UUID? = nil) async throws -> Prop
 
     var posted = [Stroke]()
     do {
-      try await Input.perform(action, token: token, check: { true }) { event in
+      try await Input.perform(action, token: token, check: { _ in true }) { event in
         posted.append(event)
         if posted.count == 1 { token.cancel() }
       }
@@ -210,7 +210,9 @@ private actor Model: Planner {
     let p = try await proposal(s)
     await s.allow(p.id)
     #expect(await s.phase == .performing)
-    #expect(token.observe(input))
+    #expect(token.rechecking)
+    #expect(token.watchesFocus)
+    #expect(token.observe(input) == (input != .move && input != .panel))
     await s.stop()
     #expect(await f.performed.isEmpty)
   }
@@ -234,7 +236,7 @@ private actor Model: Planner {
   let token = CancelToken()
   var posted = [Stroke]()
   do {
-    try await Input.perform(.key("primary+shift+z"), token: token, check: { true }) { stroke in
+    try await Input.perform(.key("primary+shift+z"), token: token, check: { _ in true }) { stroke in
       posted.append(stroke)
       if posted.count == 2 { token.cancel() }
     }
@@ -258,4 +260,195 @@ private struct Endless: Planner {
     return false
   }
   #expect(await f.captures == 24)
+}
+
+@Test @MainActor func postingBoundary() async throws {
+  for activity in [Activity.move, .panel] {
+    let f = Fake()
+    let s = Session()
+    let token = CancelToken()
+    await f.configure(block: true)
+    await s.start(Job(goal: "test", local: [click], surface: f), token: token)
+    let p = try await proposal(s)
+    await s.allow(p.id)
+    var posted = [Stroke]()
+    do {
+      try await Input.perform(
+        click, token: token,
+        check: { _ in
+          if posted.isEmpty {
+            #expect(token.rechecking)
+            #expect(!token.observe(activity))
+          }
+          return true
+        }
+      ) { event in
+        posted.append(event)
+        if posted.count == 1 {
+          #expect(!token.rechecking)
+          #expect(!token.watchesFocus)
+          #expect(token.observe(activity))
+        }
+      }
+      Issue.record("Expected cancellation")
+    } catch is CancellationError {}
+    #expect(posted.count == 2)
+    #expect(posted[0].release == posted[1])
+    await s.stop()
+  }
+}
+
+@Test func pauseDuringPlanning() async throws {
+  let s = Session()
+  let token = CancelToken()
+  let f = Fake()
+  await s.start(Job(goal: "pause", local: [.wait(50), click], surface: f), token: token)
+  token.cancelIfPerforming()
+  #expect(!token.cancelled)
+  await s.pause()
+  #expect(token.cancelled)
+  #expect(await s.phase == .paused)
+  let next = CancelToken()
+  await f.configure(block: true)
+  await s.resume(token: next)
+  let p = try await proposal(s)
+  await s.allow(p.id)
+  next.cancelIfPerforming()
+  #expect(next.cancelled)
+  await s.stop()
+}
+
+@Test func orderedPhases() async throws {
+  let s = Session()
+  let f = Fake()
+  await s.listen()
+  await s.start(Job(goal: "one", local: [click], surface: f))
+  let p = try await proposal(s)
+  await s.pause()
+  await s.resume()
+  let q = try await proposal(s, excluding: p.id)
+  await s.stop("end")
+  var stream = s.phases.makeAsyncIterator()
+  for expected in [
+    Phase.listening, .planning, .awaitingApproval(p), .paused, .planning, .awaitingApproval(q),
+    .stopped("end"),
+  ] {
+    #expect(await stream.next() == expected)
+  }
+}
+
+@Test func revisionLifetime() async throws {
+  let s = Session()
+  let f = Fake()
+  let model = Model()
+  let job = Job(goal: "first", local: [.clear, click], surface: f)
+  await s.start(job, revision: true)
+  #expect(await s.phase == .idle)
+  await s.start(job)
+  _ = try await proposal(s)
+  await s.pause()
+  await s.start(Job(goal: "change", planner: model, surface: f), revision: true)
+  _ = try await waitFor(s) { $0 == .stopped("Done") }
+  #expect(await model.memories == [[Action.clear.summary]])
+  #expect(await s.memory.isEmpty)
+  await s.start(job, revision: true)
+  #expect(await s.phase == .stopped("Done"))
+  #expect(!Phase.idle.canRevise)
+  #expect(!Phase.listening.canRevise)
+}
+
+@Test func spokenFollowUp() async throws {
+  let f = Fake()
+  let s = Session(now: { 10 })
+  await s.start(Job(goal: "scroll", local: [.scroll(-380, nil)], surface: f))
+  let p = try await proposal(s)
+  await s.allow(p.id)
+  _ = try await waitFor(s) { $0 == .idle }
+  await s.listen()
+  let previous = await s.previousScroll()
+  #expect(
+    try LocalCommands.quick("a little more", previous: previous, now: 11) == [.scroll(-200, nil)])
+  await s.stop()
+  #expect(await s.previousScroll() == nil)
+}
+
+@Test func guideRouting() throws {
+  for command in ["click 30,40", "scroll down", "全选", "click \"Save\"", "find then type \"hello\""]
+  {
+    #expect(try LocalCommands.quick(command, ocr: true, guide: true) == nil)
+  }
+  #expect(try LocalCommands.quick("clear marks", guide: true) == [.clear])
+  #expect(try LocalCommands.quick("全选", vision: false, guide: true) == [.key("primary+a")])
+}
+
+@Test @MainActor func windowChangesDuringDrag() async throws {
+  var posted = [Stroke]()
+  do {
+    try await Input.perform(
+      .drag(Point(1, 1), Point(301, 301)), token: CancelToken(),
+      check: { requirement in
+        #expect(requirement == .window)
+        return posted.count < 2
+      }
+    ) { posted.append($0) }
+    Issue.record("Expected refusal")
+  } catch Failure.blocked {}
+  #expect(
+    posted == [
+      .button(Point(1, 1), right: false, count: 1, down: true), .drag(Point(11, 11)),
+      .button(Point(11, 11), right: false, count: 1, down: false),
+    ])
+}
+
+@Test @MainActor func focusOnTriggerOnly() async throws {
+  for key in ["primary+f", "primary+t", "tab", "enter"] {
+    var checks = 0
+    var posted = [Stroke]()
+    try await Input.perform(
+      .key(key), token: CancelToken(),
+      check: { requirement in
+        if requirement == .focus { checks += 1 }
+        return checks <= 1
+      }
+    ) { posted.append($0) }
+    #expect(checks == 1)
+    #expect(try posted == Input.events(.key(key)))
+  }
+  var count = 0
+  var posted = [Stroke]()
+  do {
+    try await Input.perform(
+      .type("ab"), token: CancelToken(),
+      check: { requirement in
+        if requirement == .focus { count += 1 }
+        return count == 1
+      }
+    ) { posted.append($0) }
+    Issue.record("Expected refusal")
+  } catch Failure.blocked {}
+  #expect(posted == [.unicode([97], down: true), .unicode([97], down: false)])
+}
+
+@Test @MainActor func scrollMoveFirst() async throws {
+  var posted = [Stroke]()
+  try await Input.perform(.scroll(100, nil), token: CancelToken(), check: { $0 == .window }) {
+    posted.append($0)
+  }
+  #expect(posted == [.moveToScrollTarget, .scroll(100, nil)])
+}
+
+@Test func clippedTypingPosition() throws {
+  let window = CGRect(x: 10, y: 10, width: 100, height: 80)
+  let region = CGRect(x: 40, y: 40, width: 100, height: 100)
+  #expect(
+    try Target.typingPoint(
+      field: CGRect(x: 0, y: 60, width: 60, height: 9000), window: window, region: region)
+      == CGPoint(x: 50, y: 75))
+  #expect(
+    try Target.typingPoint(
+      field: CGRect(x: 0, y: 0, width: 10, height: 10), window: window, region: region)
+      == CGPoint(x: 75, y: 65))
+  #expect(throws: Failure.self) {
+    try Target.typingPoint(field: nil, window: window, region: .zero)
+  }
 }
