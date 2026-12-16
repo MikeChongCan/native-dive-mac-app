@@ -25,7 +25,9 @@ Output is `.build/xcode/Build/Products/Debug/Skydive Mac.app`. Ad hoc builds may
 
 ## MCP
 
-Off by default. Enable MCP in Connections, save and keep the app running. Configure a stdio client with the absolute path to `Skydive Mac.app/Contents/MacOS/skydive-mcp` as its command. The socket at `~/Library/Application Support/SkydiveMac/mcp.sock` uses mode 0600. **Any process running as you can observe the screen while enabled.** The UID check cannot identify the program. The panel counts clients and observations.
+Off by default. Enable MCP in Connections, save and keep the app running. Configure a stdio client with the absolute path to `Skydive Mac.app/Contents/MacOS/skydive-mcp` as its command. The socket at `~/Library/Application Support/SkydiveMac/mcp.sock` uses mode 0600. **Outside Practice, any process running as you can observe the screen while MCP is enabled.** The UID check cannot identify the program. The panel counts clients and observations.
+
+Practice blocks `observe`, `locate` and `decide` because they capture the real desktop.
 
 Tools are `observe` (JPEG and labels), `locate` (target), `decide` (goal and action, requires Dual), `annotate` (action), `act` (command or action) and `stop`. Try `{"command":"select all"}` for a dry run. Adding `"live":true` requests review. An action looks like `{"name":"mark","x":500,"y":500}`.
 

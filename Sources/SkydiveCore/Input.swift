@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public enum Stroke: Sendable, Equatable {
@@ -77,5 +78,30 @@ public enum Input {
         try await Task.sleep(for: .milliseconds(3))
       }
     }
+  }
+}
+
+/// A possible show-panel shortcut is undecided until S is pressed or a modifier is released.
+public struct PanelShortcut {
+  private enum Origin { case pending, panel }
+  private var held = [Int64: Origin]()
+  public init() {}
+
+  public mutating func modifier(_ code: Int64, down: Bool, inPanel: Bool) -> Bool {
+    if down {
+      held[code] = inPanel ? .panel : .pending
+      return true
+    }
+    guard let origin = held.removeValue(forKey: code) else { return inPanel }
+    return origin == .panel
+  }
+
+  public mutating func showKeyDown(flags: CGEventFlags) -> Bool {
+    guard
+      flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift])
+        == [.maskCommand, .maskAlternate]
+    else { return false }
+    for code in held.keys { held[code] = .panel }
+    return true
   }
 }

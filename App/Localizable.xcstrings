@@ -1120,6 +1120,22 @@
           }
         }
       }
+    },
+    "Could not verify removal of all saved keys.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not verify removal of all saved keys."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认已删除所有保存的密钥。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -219,7 +219,7 @@ final class Controller: NSObject, ObservableObject, NSApplicationDelegate, NSWin
     }
     cancelVoice()
     resign()
-    token.cancel()
+    if revision { token.prepareRevision() } else { token.cancel() }
     let fresh = CancelToken()
     token = fresh
     enqueue { [self] in
@@ -281,7 +281,7 @@ final class Controller: NSObject, ObservableObject, NSApplicationDelegate, NSWin
   }
   func dictate() {
     switch dictation {
-    case .starting, .finalizing: return
+    case .starting, .finalizing: stop()
     case .recording(let voice):
       dictation = .finalizing(voice)
       voiceTask = Task { [voice] in

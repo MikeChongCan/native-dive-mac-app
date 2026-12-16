@@ -25,7 +25,9 @@ xcodebuild -project SkydiveMac.xcodeproj -scheme SkydiveMac -configuration Debug
 
 ## MCP
 
-默认关闭。在连接页启用并保存，保持应用运行。将 stdio 客户端命令设为 `Skydive Mac.app/Contents/MacOS/skydive-mcp` 的绝对路径。套接字 `~/Library/Application Support/SkydiveMac/mcp.sock` 权限为 0600。**启用时同一用户下的任何进程均可观察屏幕。** UID 检查无法识别具体程序。面板显示连接数及观察次数。
+默认关闭。在连接页启用并保存，保持应用运行。将 stdio 客户端命令设为 `Skydive Mac.app/Contents/MacOS/skydive-mcp` 的绝对路径。套接字 `~/Library/Application Support/SkydiveMac/mcp.sock` 权限为 0600。**启用 MCP 后，在练习模式以外，同一用户下的任何进程均可观察屏幕。** UID 检查无法识别具体程序。面板显示连接数及观察次数。
+
+练习模式会拒绝 observe、locate 和 decide，因为它们会截取真实桌面。
 
 工具包括 observe（截图与标签）、locate（target）、decide（goal 和 action，需双重检查）、annotate（action）、act（command 或 action）和 stop。用 `{"command":"全选"}` 预演，添加 `"live":true` 后仍需确认输入。标注示例为 `{"name":"mark","x":500,"y":500}`。
 

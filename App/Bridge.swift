@@ -51,6 +51,7 @@ import SkydiveCore
     return await MCP.respond(line, run: call)
   }
   private func call(_ tool: Tool, _ args: Arguments) async throws -> ToolResult {
+    guard !ui.practice || tool.allowedInPractice else { throw Failure.blocked }
     switch tool {
     case .stop:
       ui.stop()
@@ -73,7 +74,7 @@ import SkydiveCore
     default:
       ui.observed()
       let shot = try await Capture.read(ui.region, ocr: true)
-      guard !Task.isCancelled, listener != nil else { throw Failure.blocked }
+      guard !Task.isCancelled, listener != nil, !ui.practice else { throw Failure.blocked }
       switch tool {
       case .observe:
         return .init(

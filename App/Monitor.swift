@@ -2,6 +2,8 @@ import AppKit
 import Carbon
 import Observation
 
+import struct SkydiveCore.PanelShortcut
+
 @Observable @MainActor final class Monitor {
   nonisolated static let tag = Int64.random(in: 1...Int64.max)
   unowned let ui: Controller
@@ -11,6 +13,7 @@ import Observation
   init(_ ui: Controller) { self.ui = ui }
   private var panelButtons = Set<Int64>()
   private var showRegistered = false
+  private var shortcut = PanelShortcut()
   private(set) var missing = [String]()
   var ready: Bool { missing.isEmpty && port.map { CGEvent.tapIsEnabled(tap: $0) } == true }
   private func invalidate() {
@@ -20,6 +23,7 @@ import Observation
     }
     panelButtons.removeAll()
     panelKeys.removeAll()
+    shortcut = PanelShortcut()
   }
   func refresh(retry: Bool = false) {
     let listen = CGPreflightListenEventAccess()
@@ -112,18 +116,22 @@ import Observation
     let code = e.getIntegerValueField(.keyboardEventKeycode)
     let inside: Bool
     if keyboard {
-      let show =
-        showRegistered && code == kVK_ANSI_S
-        && e.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]) == [
-          .maskCommand, .maskAlternate,
-        ]
       if type == .flagsChanged {
-        // Command and Option may be the prefix of the panel hotkey.
-        let hotkeyModifier = showRegistered && [54, 55, 58, 61].contains(code)
-        let released = panelKeys.remove(code) != nil
-        if !released && ui.panel.isKeyWindow { panelKeys.insert(code) }
-        inside = released || hotkeyModifier || ui.panel.isKeyWindow
+        let command = code == kVK_Command || code == kVK_RightCommand
+        let option = code == kVK_Option || code == kVK_RightOption
+        if showRegistered && (command || option) {
+          inside = shortcut.modifier(
+            code, down: e.flags.contains(command ? .maskCommand : .maskAlternate),
+            inPanel: ui.panel.isKeyWindow)
+        } else {
+          let released = panelKeys.remove(code) != nil
+          if !released && ui.panel.isKeyWindow { panelKeys.insert(code) }
+          inside = released || ui.panel.isKeyWindow
+        }
       } else {
+        let show =
+          showRegistered && type == .keyDown && code == kVK_ANSI_S
+          && shortcut.showKeyDown(flags: e.flags)
         if type == .keyDown && (ui.panel.isKeyWindow || show) { panelKeys.insert(code) }
         let released = type == .keyUp && panelKeys.remove(code) != nil
         inside = ui.panel.isKeyWindow || show || released

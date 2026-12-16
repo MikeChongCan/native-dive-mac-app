@@ -452,3 +452,69 @@ private struct Endless: Planner {
     try Target.typingPoint(field: nil, window: window, region: .zero)
   }
 }
+
+@Test func reviseDuringPlanning() async throws {
+  let session = Session()
+  let surface = Fake()
+  let token = CancelToken()
+  let model = Model()
+  await session.start(
+    Job(goal: "original", local: [.clear, .wait(3000)], surface: surface), token: token)
+  _ = try await waitFor(session) { $0 == .planning }
+  for _ in 0..<500 {
+    if await session.memory == [Action.clear.summary] { break }
+    try await Task.sleep(for: .milliseconds(2))
+  }
+  #expect(await session.memory == [Action.clear.summary])
+  token.prepareRevision()
+  #expect(!token.cancelled)
+  await session.start(Job(goal: "replacement", planner: model, surface: surface), revision: true)
+  #expect(token.cancelled)
+  _ = try await waitFor(session) { $0 == .stopped("Done") }
+  #expect(await model.memories == [[Action.clear.summary]])
+}
+
+@Test @MainActor func revisionStopsPostingImmediately() async throws {
+  let token = CancelToken()
+  var posted = [Stroke]()
+  do {
+    try await Input.perform(.key("primary+f"), token: token, check: { _ in true }) { event in
+      posted.append(event)
+      if posted.count == 1 { token.prepareRevision() }
+    }
+    Issue.record("Expected interruption")
+  } catch is CancellationError {}
+  #expect(posted == [.key("primary", down: true), .key("primary", down: false)])
+}
+
+@Test func standaloneShortcutModifiersCancel() {
+  for code: Int64 in [55, 58, 54, 61] {
+    var shortcut = PanelShortcut()
+    let token = CancelToken()
+    let down = shortcut.modifier(code, down: true, inPanel: false)
+    #expect(!token.observe(down ? .panel : .outside))
+    let up = shortcut.modifier(code, down: false, inPanel: false)
+    #expect(token.observe(up ? .panel : .outside))
+  }
+}
+
+@Test func showPanelShortcutPreservesApproval() {
+  var shortcut = PanelShortcut()
+  let chord = [
+    shortcut.modifier(58, down: true, inPanel: false),
+    shortcut.modifier(55, down: true, inPanel: false),
+    shortcut.showKeyDown(flags: [.maskAlternate, .maskCommand]),
+    shortcut.modifier(55, down: false, inPanel: false),
+    shortcut.modifier(58, down: false, inPanel: false),
+  ]
+  #expect(chord.allSatisfy { $0 })
+  let incomplete = [
+    shortcut.modifier(55, down: true, inPanel: false),
+    shortcut.showKeyDown(flags: [.maskCommand]),
+    shortcut.modifier(55, down: false, inPanel: false),
+  ]
+  #expect(incomplete == [true, false, false])
+  let panelPress = shortcut.modifier(58, down: true, inPanel: true)
+  let panelRelease = shortcut.modifier(58, down: false, inPanel: false)
+  #expect(panelPress && panelRelease)
+}

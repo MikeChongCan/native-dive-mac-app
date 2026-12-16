@@ -124,14 +124,22 @@ public enum Phase: Sendable, Equatable {
 }
 public enum Activity: Sendable { case move, panel, escape, focus, outside }
 public final class CancelToken: Sendable {
-  private enum Stage { case planning, waiting, rechecking, posting, cancelled }
+  private enum Stage { case planning, waiting, rechecking, posting, replacing, cancelled }
   private let stage = Mutex(Stage.planning)
   public init() {}
-  public var cancelled: Bool { stage.withLock { $0 == .cancelled } }
+  public var cancelled: Bool { stage.withLock { $0 == .cancelled || $0 == .replacing } }
+  fileprivate var replacing: Bool { stage.withLock { $0 == .replacing } }
+  // Session.start retires a planning worker together with installing its successor.
+  // An input worker must stop immediately without ending the job and clearing memory.
+  public func prepareRevision() {
+    stage.withLock {
+      if $0 == .posting || $0 == .rechecking { $0 = .replacing }
+    }
+  }
   public func cancel() { stage.withLock { $0 = .cancelled } }
   public func observe(_ input: Activity) -> Bool {
     stage.withLock { state in
-      if state == .cancelled { return false }
+      if state == .cancelled || state == .replacing { return false }
       if state != .posting && (input == .move || input == .panel) { return false }
       state = .cancelled
       return true
@@ -139,7 +147,7 @@ public final class CancelToken: Sendable {
   }
   fileprivate func transition(to phase: Phase) {
     stage.withLock { state in
-      guard state != .cancelled else { return }
+      guard state != .cancelled, state != .replacing else { return }
       switch phase {
       case .awaitingApproval: state = .waiting
       case .performing: state = .rechecking
@@ -154,7 +162,7 @@ public final class CancelToken: Sendable {
   }
   func beginPosting() throws {
     try stage.withLock { state in
-      guard state != .cancelled else { throw CancellationError() }
+      guard state != .cancelled, state != .replacing else { throw CancellationError() }
       state = .posting
     }
   }
@@ -333,6 +341,7 @@ public actor Session {
   private func fail(_ error: Error, _ current: CancelToken) {
     guard current === token, job != nil, phase != .paused else { return }
     if current.cancelled {
+      if current.replacing { return }
       stop(String(localized: "Cancelled"))
       return
     }

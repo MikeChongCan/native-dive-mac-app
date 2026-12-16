@@ -307,3 +307,7 @@ private func pair() throws -> (Int32, Int32) {
     }
   }
 }
+
+@Test func practiceBlocksDesktopTools() {
+  #expect(Tool.allCases.filter(\.allowedInPractice) == [.annotate, .act, .stop])
+}

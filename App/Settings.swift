@@ -83,9 +83,17 @@ enum Keys {
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "local.skydive.mac",
         kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+        kSecMatchLimit as String: kSecMatchLimitAll,
       ] as [String: Any]
     let status = SecItemDelete(query as CFDictionary)
-    guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.unavailable }
+    guard status == errSecSuccess || status == errSecItemNotFound,
+      SecItemCopyMatching(query as CFDictionary, nil) == errSecItemNotFound
+    else { throw ForgetError() }
+  }
+  private struct ForgetError: LocalizedError {
+    var errorDescription: String? {
+      String(localized: "Could not verify removal of all saved keys.")
+    }
   }
   static func save(_ key: String, _ c: Connection) throws {
     var q = query(c)

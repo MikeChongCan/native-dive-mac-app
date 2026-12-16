@@ -2,6 +2,12 @@ import Foundation
 
 public enum Tool: String, CaseIterable, Sendable {
   case observe, locate, decide, annotate, act, stop
+  public var allowedInPractice: Bool {
+    switch self {
+    case .observe, .locate, .decide: false
+    case .annotate, .act, .stop: true
+    }
+  }
 }
 public struct Arguments: Decodable, Sendable {
   public let command, target, goal: String?
