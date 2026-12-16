@@ -1,0 +1,5 @@
+.build/
+.scratch/
+*.xcodeproj/
+DerivedData/
+.DS_Store
